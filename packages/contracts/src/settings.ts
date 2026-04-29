@@ -6,7 +6,14 @@ import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   ProviderOptionSelections,
 } from "./model.ts";
-import { ModelSelection, ProviderKind } from "./orchestration.ts";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+  ModelSelection,
+  ProviderInteractionMode,
+  ProviderKind,
+  RuntimeMode,
+} from "./orchestration.ts";
 
 // ── Client Settings (local-only) ───────────────────────────────
 
@@ -67,6 +74,18 @@ export const DEFAULT_CLIENT_SETTINGS: ClientSettings = Schema.decodeSync(ClientS
 export const ThreadEnvMode = Schema.Literals(["local", "worktree"]);
 export type ThreadEnvMode = typeof ThreadEnvMode.Type;
 
+export const DefaultThreadModelPreference = Schema.Struct({
+  provider: ProviderKind,
+  model: Schema.NullOr(TrimmedNonEmptyString),
+  options: Schema.optionalKey(ProviderOptionSelections),
+});
+export type DefaultThreadModelPreference = typeof DefaultThreadModelPreference.Type;
+
+export const DEFAULT_THREAD_MODEL_PREFERENCE: DefaultThreadModelPreference = {
+  provider: "codex",
+  model: null,
+};
+
 const makeBinaryPathSetting = (fallback: string) =>
   TrimmedString.pipe(
     Schema.decodeTo(
@@ -121,6 +140,15 @@ export const ServerSettings = Schema.Struct({
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   defaultThreadEnvMode: ThreadEnvMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("local" as const satisfies ThreadEnvMode)),
+  ),
+  defaultThreadModelPreference: DefaultThreadModelPreference.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_THREAD_MODEL_PREFERENCE)),
+  ),
+  defaultThreadRuntimeMode: RuntimeMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
+  ),
+  defaultThreadInteractionMode: ProviderInteractionMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROVIDER_INTERACTION_MODE)),
   ),
   addProjectBaseDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   textGenerationModelSelection: ModelSelection.pipe(
@@ -191,6 +219,12 @@ const ModelSelectionPatch = Schema.Union([
   }),
 ]);
 
+const DefaultThreadModelPreferencePatch = Schema.Struct({
+  provider: Schema.optionalKey(ProviderKind),
+  model: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  options: Schema.optionalKey(ProviderOptionSelections),
+});
+
 const CodexSettingsPatch = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
   binaryPath: Schema.optionalKey(Schema.String),
@@ -224,6 +258,9 @@ export const ServerSettingsPatch = Schema.Struct({
   // Server settings
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
+  defaultThreadModelPreference: Schema.optionalKey(DefaultThreadModelPreferencePatch),
+  defaultThreadRuntimeMode: Schema.optionalKey(RuntimeMode),
+  defaultThreadInteractionMode: Schema.optionalKey(ProviderInteractionMode),
   addProjectBaseDirectory: Schema.optionalKey(Schema.String),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),
   observability: Schema.optionalKey(

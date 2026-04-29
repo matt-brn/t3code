@@ -1,10 +1,12 @@
 import {
   type ProviderKind,
   PROVIDER_DISPLAY_NAMES,
+  type ProviderOptionSelection,
   type ResolvedKeybindingsConfig,
   type ServerProvider,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
-import { resolveSelectableModel } from "@t3tools/shared/model";
+import { buildProviderOptionSelectionsFromDescriptors, resolveSelectableModel } from "@t3tools/shared/model";
 import { memo, useMemo, useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { SearchIcon } from "lucide-react";
 import { ModelListRow } from "./ModelListRow";
@@ -22,6 +24,13 @@ import {
 import { useSettings, useUpdateSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { TooltipProvider } from "../ui/tooltip";
+import {
+  applyPromptInjectedSelectValue,
+  buildProviderOptionSelectionsWithValue,
+  getEmbeddedModelOptionDescriptor,
+  stripPromptInjectedEffortPrefix,
+  type EmbeddedModelOptionDescriptor,
+} from "./providerTraitOptions";
 
 type ModelPickerItem = {
   slug: string;
@@ -40,12 +49,20 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   providers?: ReadonlyArray<ServerProvider>;
   keybindings?: ResolvedKeybindingsConfig;
   modelOptionsByProvider: Record<ProviderKind, ReadonlyArray<ModelEsque>>;
+  providerOptionsByProvider?: Partial<Record<ProviderKind, ReadonlyArray<ProviderOptionSelection>>> | null;
+  prompt?: string;
   terminalOpen: boolean;
   onRequestClose?: () => void;
-  onProviderModelChange: (provider: ProviderKind, model: string) => void;
+  onPromptChange?: (prompt: string) => void;
+  onProviderModelChange: (
+    provider: ProviderKind,
+    model: string,
+    options?: ReadonlyArray<ProviderOptionSelection>,
+  ) => void;
 }) {
   const { keybindings: providedKeybindings, modelOptionsByProvider, onProviderModelChange } = props;
   const [searchQuery, setSearchQuery] = useState("");
+  const [pendingModelKey, setPendingModelKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRegionRef = useRef<HTMLDivElement>(null);
   const highlightedModelKeyRef = useRef<string | null>(null);
@@ -61,6 +78,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     [providedKeybindings],
   );
   const { updateSettings } = useUpdateSettings();
+  const prompt = props.prompt ?? "";
 
   const focusSearchInput = useCallback(() => {
     searchInputRef.current?.focus({ preventScroll: true });
@@ -110,6 +128,34 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         .map((provider) => provider.provider),
     );
   }, [props.providers]);
+
+  const providerModelsByProvider = useMemo(() => {
+    const result: Partial<Record<ProviderKind, ReadonlyArray<ServerProviderModel>>> = {};
+    for (const provider of props.providers ?? []) {
+      result[provider.provider] = provider.models;
+    }
+    return result;
+  }, [props.providers]);
+
+  const getModelsForProvider = useCallback(
+    (provider: ProviderKind): ReadonlyArray<ServerProviderModel> =>
+      providerModelsByProvider[provider] ??
+      (modelOptionsByProvider[provider] as ReadonlyArray<ServerProviderModel> | undefined) ??
+      [],
+    [modelOptionsByProvider, providerModelsByProvider],
+  );
+
+  const getEmbeddedOptionForModel = useCallback(
+    (provider: ProviderKind, model: string): EmbeddedModelOptionDescriptor | null =>
+      getEmbeddedModelOptionDescriptor({
+        provider,
+        models: getModelsForProvider(provider),
+        model,
+        prompt,
+        modelOptions: props.providerOptionsByProvider?.[provider],
+      }),
+    [getModelsForProvider, prompt, props.providerOptionsByProvider],
+  );
 
   // Flatten models into a searchable array
   const flatModels = useMemo(() => {
@@ -229,10 +275,116 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         modelOptionsByProvider[provider],
       );
       if (resolvedModel) {
+        const embedded = getEmbeddedOptionForModel(provider, resolvedModel);
+        if (embedded) {
+          setPendingModelKey(`${provider}:${resolvedModel}`);
+          return;
+        }
         onProviderModelChange(provider, resolvedModel);
       }
     },
-    [modelOptionsByProvider, onProviderModelChange],
+    [getEmbeddedOptionForModel, modelOptionsByProvider, onProviderModelChange],
+  );
+
+  const commitEmbeddedModelOption = useCallback(
+    (provider: ProviderKind, model: string, embedded: EmbeddedModelOptionDescriptor) => {
+      if (embedded.kind === "boolean") {
+        const nextValue = !embedded.currentValue;
+        onProviderModelChange(
+          provider,
+          model,
+          buildProviderOptionSelectionsWithValue(
+            embedded.allDescriptors,
+            embedded.descriptor.id,
+            nextValue,
+          ),
+        );
+        return;
+      }
+
+      const value = embedded.currentValue;
+      if (!value) {
+        onProviderModelChange(
+          provider,
+          model,
+          buildProviderOptionSelectionsFromDescriptors(embedded.allDescriptors),
+        );
+        return;
+      }
+      if (embedded.descriptor.promptInjectedValues?.includes(value)) {
+        props.onPromptChange?.(
+          applyPromptInjectedSelectValue({ descriptor: embedded.descriptor, value, prompt }),
+        );
+        onProviderModelChange(
+          provider,
+          model,
+          buildProviderOptionSelectionsFromDescriptors(embedded.allDescriptors),
+        );
+        return;
+      }
+      if (embedded.ultrathinkPromptControlled) {
+        props.onPromptChange?.(stripPromptInjectedEffortPrefix(prompt));
+      }
+      onProviderModelChange(
+        provider,
+        model,
+        buildProviderOptionSelectionsWithValue(
+          embedded.allDescriptors,
+          embedded.descriptor.id,
+          value,
+        ),
+      );
+    },
+    [onProviderModelChange, prompt, props],
+  );
+
+  const handleEmbeddedSelect = useCallback(
+    (
+      provider: ProviderKind,
+      model: string,
+      embedded: EmbeddedModelOptionDescriptor,
+      value: string | boolean,
+    ) => {
+      if (embedded.kind === "select") {
+        if (!value || typeof value !== "string") return;
+        if (embedded.descriptor.promptInjectedValues?.includes(value)) {
+          props.onPromptChange?.(
+            applyPromptInjectedSelectValue({ descriptor: embedded.descriptor, value, prompt }),
+          );
+          onProviderModelChange(
+            provider,
+            model,
+            buildProviderOptionSelectionsFromDescriptors(embedded.allDescriptors),
+          );
+          return;
+        }
+        if (embedded.ultrathinkInBodyText) return;
+        if (embedded.ultrathinkPromptControlled) {
+          props.onPromptChange?.(stripPromptInjectedEffortPrefix(prompt));
+        }
+        onProviderModelChange(
+          provider,
+          model,
+          buildProviderOptionSelectionsWithValue(
+            embedded.allDescriptors,
+            embedded.descriptor.id,
+            value,
+          ),
+        );
+        return;
+      }
+      if (typeof value !== "boolean") return;
+      onProviderModelChange(
+        provider,
+        model,
+        buildProviderOptionSelectionsWithValue(
+          embedded.allDescriptors,
+          embedded.descriptor.id,
+          value,
+        ),
+      );
+    },
+    [onProviderModelChange, prompt, props],
   );
 
   const toggleFavorite = useCallback(
@@ -280,6 +432,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     (): string[] => filteredModels.map((model) => `${model.provider}:${model.slug}`),
     [filteredModels],
   );
+
+  useEffect(() => {
+    if (pendingModelKey && !filteredModelKeys.includes(pendingModelKey)) {
+      setPendingModelKey(null);
+    }
+  }, [filteredModelKeys, pendingModelKey]);
   const filteredModelByKey = useMemo(
     (): ReadonlyMap<string, ModelPickerItem> =>
       new Map(filteredModels.map((model) => [`${model.provider}:${model.slug}`, model] as const)),

@@ -226,6 +226,7 @@ function OpenCommandPaletteDialog() {
     null,
   );
   const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false);
+  const [hidePaletteForProjectPicker, setHidePaletteForProjectPicker] = useState(false);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const primaryEnvironmentLabel = readPrimaryEnvironmentDescriptor()?.label ?? null;
   const savedEnvironmentRegistry = useSavedEnvironmentRegistryStore((state) => state.byId);
@@ -282,18 +283,24 @@ function OpenCommandPaletteDialog() {
   ]);
   const defaultAddProjectEnvironmentId = addProjectEnvironmentOptions[0]?.environmentId ?? null;
   const browseEnvironmentId = addProjectEnvironmentId ?? defaultAddProjectEnvironmentId;
-  const browseEnvironmentPlatform = useMemo(() => {
-    const os =
-      browseEnvironmentId && primaryEnvironmentId && browseEnvironmentId === primaryEnvironmentId
-        ? (readPrimaryEnvironmentDescriptor()?.platform.os ?? null)
-        : browseEnvironmentId
-          ? (savedEnvironmentRuntimeById[browseEnvironmentId]?.descriptor?.platform.os ??
-            savedEnvironmentRuntimeById[browseEnvironmentId]?.serverConfig?.environment.platform
-              .os ??
-            null)
-          : null;
-    return getEnvironmentBrowsePlatform(os);
-  }, [browseEnvironmentId, primaryEnvironmentId, savedEnvironmentRuntimeById]);
+  const getAddProjectEnvironmentPlatform = useCallback(
+    (environmentId: EnvironmentId | null): string => {
+      const os =
+        environmentId && primaryEnvironmentId && environmentId === primaryEnvironmentId
+          ? (readPrimaryEnvironmentDescriptor()?.platform.os ?? null)
+          : environmentId
+            ? (savedEnvironmentRuntimeById[environmentId]?.descriptor?.platform.os ??
+              savedEnvironmentRuntimeById[environmentId]?.serverConfig?.environment.platform.os ??
+              null)
+            : null;
+      return getEnvironmentBrowsePlatform(os);
+    },
+    [primaryEnvironmentId, savedEnvironmentRuntimeById],
+  );
+  const browseEnvironmentPlatform = useMemo(
+    () => getAddProjectEnvironmentPlatform(browseEnvironmentId),
+    [browseEnvironmentId, getAddProjectEnvironmentPlatform],
+  );
   const isBrowsing = isFilesystemBrowseQuery(query, browseEnvironmentPlatform);
   const paletteMode = getCommandPaletteMode({ currentView, isBrowsing });
   const getAddProjectInitialQueryForEnvironment = useCallback(
@@ -329,15 +336,189 @@ function OpenCommandPaletteDialog() {
   const currentProjectCwd = currentProjectId
     ? (projectCwdById.get(currentProjectId) ?? null)
     : null;
-  const currentProjectCwdForBrowse =
-    browseEnvironmentId && currentProjectEnvironmentId === browseEnvironmentId
-      ? currentProjectCwd
-      : null;
+  const getCurrentProjectCwdForEnvironment = useCallback(
+    (environmentId: EnvironmentId | null): string | null =>
+      environmentId && currentProjectEnvironmentId === environmentId ? currentProjectCwd : null,
+    [currentProjectCwd, currentProjectEnvironmentId],
+  );
+  const currentProjectCwdForBrowse = getCurrentProjectCwdForEnvironment(browseEnvironmentId);
   const relativePathNeedsActiveProject =
     isExplicitRelativeProjectPath(query.trim()) && currentProjectCwdForBrowse === null;
   const browseDirectoryPath = isBrowsing ? getBrowseDirectoryPath(query) : "";
   const browseFilterQuery =
     isBrowsing && !hasTrailingPathSeparator(query) ? getBrowseLeafPathSegment(query) : "";
+
+  const canPickLocalProjectFolder =
+    primaryEnvironmentId !== null &&
+    typeof window !== "undefined" &&
+    window.desktopBridge !== undefined;
+
+  const handleAddProject = useCallback(
+    async (
+      rawCwd: string,
+      options?: { readonly environmentId?: EnvironmentId | null },
+    ): Promise<boolean> => {
+      const targetEnvironmentId = options?.environmentId ?? browseEnvironmentId;
+      if (!targetEnvironmentId) return false;
+      const api = readEnvironmentApi(targetEnvironmentId);
+      if (!api) return false;
+
+      const targetPlatform = getAddProjectEnvironmentPlatform(targetEnvironmentId);
+      const targetCurrentProjectCwd = getCurrentProjectCwdForEnvironment(targetEnvironmentId);
+      const trimmedCwd = rawCwd.trim();
+
+      if (isUnsupportedWindowsProjectPath(trimmedCwd, targetPlatform)) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Failed to add project",
+            description: "Windows-style paths are only supported on Windows.",
+          }),
+        );
+        return false;
+      }
+
+      if (isExplicitRelativeProjectPath(trimmedCwd) && !targetCurrentProjectCwd) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Failed to add project",
+            description: "Relative paths require an active project.",
+          }),
+        );
+        return false;
+      }
+
+      const cwd = resolveProjectPathForDispatch(rawCwd, targetCurrentProjectCwd);
+      if (cwd.length === 0) return false;
+
+      const existing = findProjectByPath(
+        projects.filter((project) => project.environmentId === targetEnvironmentId),
+        cwd,
+      );
+      if (existing) {
+        const latestThread = getLatestThreadForProject(
+          threads.filter((thread) => thread.environmentId === existing.environmentId),
+          existing.id,
+          settings.sidebarThreadSortOrder,
+        );
+        if (latestThread) {
+          await navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(
+              scopeThreadRef(latestThread.environmentId, latestThread.id),
+            ),
+          });
+        } else {
+          await handleNewThread(scopeProjectRef(existing.environmentId, existing.id), {
+            envMode: settings.defaultThreadEnvMode,
+          }).catch(() => undefined);
+        }
+        setOpen(false);
+        return true;
+      }
+
+      try {
+        const projectId = newProjectId();
+        await api.orchestration.dispatchCommand({
+          type: "project.create",
+          commandId: newCommandId(),
+          projectId,
+          title: inferProjectTitleFromPath(cwd),
+          workspaceRoot: cwd,
+          createWorkspaceRootIfMissing: true,
+          defaultModelSelection: {
+            provider: "codex",
+            model: DEFAULT_MODEL_BY_PROVIDER.codex,
+          },
+          createdAt: new Date().toISOString(),
+        });
+        await handleNewThread(scopeProjectRef(targetEnvironmentId, projectId), {
+          envMode: settings.defaultThreadEnvMode,
+        }).catch(() => undefined);
+        setOpen(false);
+        return true;
+      } catch (error) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Failed to add project",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          }),
+        );
+        return false;
+      }
+    },
+    [
+      browseEnvironmentId,
+      getAddProjectEnvironmentPlatform,
+      getCurrentProjectCwdForEnvironment,
+      handleNewThread,
+      navigate,
+      projects,
+      setOpen,
+      settings.defaultThreadEnvMode,
+      settings.sidebarThreadSortOrder,
+      threads,
+    ],
+  );
+
+  const pickLocalProjectFolder = useCallback(
+    async (options?: {
+      readonly hidePalette?: boolean;
+      readonly initialPath?: string;
+      readonly closeOnCancel?: boolean;
+    }): Promise<boolean> => {
+      if (!canPickLocalProjectFolder || !primaryEnvironmentId || isPickingProjectFolder) {
+        return false;
+      }
+      const api = readLocalApi();
+      if (!api) {
+        return false;
+      }
+
+      if (options?.hidePalette) {
+        setHidePaletteForProjectPicker(true);
+      }
+      setIsPickingProjectFolder(true);
+
+      let pickedPath: string | null = null;
+      try {
+        pickedPath = await api.dialogs.pickFolder(
+          options?.initialPath ? { initialPath: options.initialPath } : undefined,
+        );
+      } catch {
+        setIsPickingProjectFolder(false);
+        if (options?.hidePalette) {
+          setHidePaletteForProjectPicker(false);
+        }
+        return false;
+      }
+
+      setIsPickingProjectFolder(false);
+      if (!pickedPath) {
+        if (options?.closeOnCancel) {
+          setOpen(false);
+        } else if (options?.hidePalette) {
+          setHidePaletteForProjectPicker(false);
+        }
+        return true;
+      }
+
+      const added = await handleAddProject(pickedPath, { environmentId: primaryEnvironmentId });
+      if (!added && options?.hidePalette) {
+        setHidePaletteForProjectPicker(false);
+      }
+      return true;
+    },
+    [
+      canPickLocalProjectFolder,
+      handleAddProject,
+      isPickingProjectFolder,
+      primaryEnvironmentId,
+      setOpen,
+    ],
+  );
 
   const fetchBrowseResult = useCallback(
     async (partialPath: string): Promise<FilesystemBrowseResult | null> => {
@@ -578,6 +759,13 @@ function OpenCommandPaletteDialog() {
       icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
       keepOpen: true,
       run: async () => {
+        if (option.isPrimary && canPickLocalProjectFolder) {
+          await pickLocalProjectFolder({
+            hidePalette: true,
+            initialPath: getAddProjectInitialQueryForEnvironment(option.environmentId),
+          });
+          return;
+        }
         startAddProjectBrowse(option.environmentId);
       },
     }),
@@ -594,7 +782,18 @@ function OpenCommandPaletteDialog() {
     [addProjectEnvironmentItems],
   );
 
-  const openAddProjectFlow = useCallback(() => {
+  const openAddProjectFlow = useCallback(async () => {
+    if (canPickLocalProjectFolder && primaryEnvironmentId) {
+      const openedPicker = await pickLocalProjectFolder({
+        closeOnCancel: true,
+        hidePalette: true,
+        initialPath: getAddProjectInitialQueryForEnvironment(primaryEnvironmentId),
+      });
+      if (openedPicker) {
+        return;
+      }
+    }
+
     if (addProjectEnvironmentOptions.length > 1) {
       pushPaletteView({
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
@@ -619,7 +818,11 @@ function OpenCommandPaletteDialog() {
   }, [
     addProjectEnvironmentGroups,
     addProjectEnvironmentOptions.length,
+    canPickLocalProjectFolder,
     defaultAddProjectEnvironmentId,
+    getAddProjectInitialQueryForEnvironment,
+    pickLocalProjectFolder,
+    primaryEnvironmentId,
     startAddProjectBrowse,
   ]);
 
@@ -628,7 +831,7 @@ function OpenCommandPaletteDialog() {
       return;
     }
     clearOpenIntent();
-    openAddProjectFlow();
+    void openAddProjectFlow();
   }, [clearOpenIntent, openAddProjectFlow, openIntent]);
 
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
@@ -692,7 +895,7 @@ function OpenCommandPaletteDialog() {
       icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
       keepOpen: true,
       run: async () => {
-        openAddProjectFlow();
+        await openAddProjectFlow();
       },
     });
   }
@@ -718,106 +921,6 @@ function OpenCommandPaletteDialog() {
     projectSearchItems: projectSearchItems,
     threadSearchItems: allThreadItems,
   });
-
-  const handleAddProject = useCallback(
-    async (rawCwd: string) => {
-      if (!browseEnvironmentId) return;
-      const api = readEnvironmentApi(browseEnvironmentId);
-      if (!api) return;
-
-      if (isUnsupportedWindowsProjectPath(rawCwd.trim(), browseEnvironmentPlatform)) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Failed to add project",
-            description: "Windows-style paths are only supported on Windows.",
-          }),
-        );
-        return;
-      }
-
-      if (isExplicitRelativeProjectPath(rawCwd.trim()) && !currentProjectCwdForBrowse) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Failed to add project",
-            description: "Relative paths require an active project.",
-          }),
-        );
-        return;
-      }
-
-      const cwd = resolveProjectPathForDispatch(rawCwd, currentProjectCwdForBrowse);
-      if (cwd.length === 0) return;
-
-      const existing = findProjectByPath(
-        projects.filter((project) => project.environmentId === browseEnvironmentId),
-        cwd,
-      );
-      if (existing) {
-        const latestThread = getLatestThreadForProject(
-          threads.filter((thread) => thread.environmentId === existing.environmentId),
-          existing.id,
-          settings.sidebarThreadSortOrder,
-        );
-        if (latestThread) {
-          await navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(
-              scopeThreadRef(latestThread.environmentId, latestThread.id),
-            ),
-          });
-        } else {
-          await handleNewThread(scopeProjectRef(existing.environmentId, existing.id), {
-            envMode: settings.defaultThreadEnvMode,
-          }).catch(() => undefined);
-        }
-        setOpen(false);
-        return;
-      }
-
-      try {
-        const projectId = newProjectId();
-        await api.orchestration.dispatchCommand({
-          type: "project.create",
-          commandId: newCommandId(),
-          projectId,
-          title: inferProjectTitleFromPath(cwd),
-          workspaceRoot: cwd,
-          createWorkspaceRootIfMissing: true,
-          defaultModelSelection: {
-            provider: "codex",
-            model: DEFAULT_MODEL_BY_PROVIDER.codex,
-          },
-          createdAt: new Date().toISOString(),
-        });
-        await handleNewThread(scopeProjectRef(browseEnvironmentId, projectId), {
-          envMode: settings.defaultThreadEnvMode,
-        }).catch(() => undefined);
-        setOpen(false);
-      } catch (error) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Failed to add project",
-            description: error instanceof Error ? error.message : "An error occurred.",
-          }),
-        );
-      }
-    },
-    [
-      browseEnvironmentId,
-      browseEnvironmentPlatform,
-      currentProjectCwdForBrowse,
-      handleNewThread,
-      navigate,
-      projects,
-      setOpen,
-      settings.defaultThreadEnvMode,
-      settings.sidebarThreadSortOrder,
-      threads,
-    ],
-  );
 
   function browseTo(name: string): void {
     const nextQuery = appendBrowsePathSegment(query, name);
@@ -953,36 +1056,18 @@ function OpenCommandPaletteDialog() {
   }
 
   const handleOpenProjectFromFileManager = useCallback(async () => {
-    if (!canOpenProjectFromFileManager || isPickingProjectFolder) {
-      return;
-    }
-    const api = readLocalApi();
-    if (!api) {
+    if (!canOpenProjectFromFileManager) {
       return;
     }
 
-    setIsPickingProjectFolder(true);
-    let pickedPath: string | null = null;
-    try {
-      pickedPath = await api.dialogs.pickFolder(
-        fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : undefined,
-      );
-    } catch {
-      // Ignore picker failures and leave the palette open.
-      setIsPickingProjectFolder(false);
-      return;
-    }
-    setIsPickingProjectFolder(false);
-    if (!pickedPath) {
-      return;
-    }
-    await handleAddProject(pickedPath);
-  }, [
-    canOpenProjectFromFileManager,
-    fileManagerInitialPath,
-    handleAddProject,
-    isPickingProjectFolder,
-  ]);
+    await pickLocalProjectFolder(
+      fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : undefined,
+    );
+  }, [canOpenProjectFromFileManager, fileManagerInitialPath, pickLocalProjectFolder]);
+
+  if (hidePaletteForProjectPicker) {
+    return null;
+  }
 
   return (
     <CommandDialogPopup

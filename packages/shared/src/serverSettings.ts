@@ -47,6 +47,12 @@ function shouldReplaceTextGenerationModelSelection(
   return Boolean(patch && (patch.provider !== undefined || patch.model !== undefined));
 }
 
+function shouldReplaceDefaultThreadModelPreference(
+  patch: ServerSettingsPatch["defaultThreadModelPreference"] | undefined,
+): boolean {
+  return Boolean(patch && (patch.provider !== undefined || patch.model !== undefined));
+}
+
 function mergeModelSelectionOptionsById(input: {
   current: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | undefined;
   patch: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | undefined;
@@ -75,22 +81,48 @@ export function applyServerSettingsPatch(
   patch: ServerSettingsPatch,
 ): ServerSettings {
   const selectionPatch = patch.textGenerationModelSelection;
+  const defaultThreadModelPatch = patch.defaultThreadModelPreference;
   const next = deepMerge(current, patch);
-  if (!selectionPatch) {
-    return next;
-  }
 
-  const provider = selectionPatch.provider ?? current.textGenerationModelSelection.provider;
-  const model = selectionPatch.model ?? current.textGenerationModelSelection.model;
-  const options = shouldReplaceTextGenerationModelSelection(selectionPatch)
-    ? selectionPatch.options
+  const withTextGenerationSelection = !selectionPatch
+    ? next
+    : {
+        ...next,
+        textGenerationModelSelection: createModelSelection(
+          selectionPatch.provider ?? current.textGenerationModelSelection.provider,
+          selectionPatch.model ?? current.textGenerationModelSelection.model,
+          shouldReplaceTextGenerationModelSelection(selectionPatch)
+            ? selectionPatch.options
+            : mergeModelSelectionOptionsById({
+                current: current.textGenerationModelSelection.options,
+                patch: selectionPatch.options,
+              }),
+        ),
+      };
+
+  if (!defaultThreadModelPatch) {
+    return withTextGenerationSelection;
+  }
+  const mergedDefaultThreadOptions = shouldReplaceDefaultThreadModelPreference(
+    defaultThreadModelPatch,
+  )
+    ? defaultThreadModelPatch.options
     : mergeModelSelectionOptionsById({
-        current: current.textGenerationModelSelection.options,
-        patch: selectionPatch.options,
+        current: current.defaultThreadModelPreference.options,
+        patch: defaultThreadModelPatch.options,
       });
 
   return {
-    ...next,
-    textGenerationModelSelection: createModelSelection(provider, model, options),
+    ...withTextGenerationSelection,
+    defaultThreadModelPreference: {
+      provider: defaultThreadModelPatch.provider ?? current.defaultThreadModelPreference.provider,
+      model:
+        defaultThreadModelPatch.model !== undefined
+          ? defaultThreadModelPatch.model
+          : current.defaultThreadModelPreference.model,
+      ...(mergedDefaultThreadOptions && mergedDefaultThreadOptions.length > 0
+        ? { options: mergedDefaultThreadOptions }
+        : {}),
+    },
   };
 }

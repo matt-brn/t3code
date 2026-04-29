@@ -481,6 +481,19 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.defaultThreadEnvMode !== DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode
         ? ["New thread mode"]
         : []),
+      ...(!Equal.equals(
+        settings.defaultThreadModelPreference,
+        DEFAULT_UNIFIED_SETTINGS.defaultThreadModelPreference,
+      )
+        ? ["Default thread model"]
+        : []),
+      ...(settings.defaultThreadRuntimeMode !== DEFAULT_UNIFIED_SETTINGS.defaultThreadRuntimeMode
+        ? ["Default access mode"]
+        : []),
+      ...(settings.defaultThreadInteractionMode !==
+      DEFAULT_UNIFIED_SETTINGS.defaultThreadInteractionMode
+        ? ["Default mode"]
+        : []),
       ...(settings.addProjectBaseDirectory !== DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory
         ? ["Add project base directory"]
         : []),
@@ -501,6 +514,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       settings.confirmThreadDelete,
       settings.addProjectBaseDirectory,
       settings.defaultThreadEnvMode,
+      settings.defaultThreadInteractionMode,
+      settings.defaultThreadModelPreference,
+      settings.defaultThreadRuntimeMode,
       settings.diffWordWrap,
       settings.enableAssistantStreaming,
       settings.timestampFormat,

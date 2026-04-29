@@ -26,7 +26,8 @@ function RestoreDefaultsButton({ onRestored }: { onRestored: () => void }) {
 function SettingsContentLayout() {
   const location = useLocation();
   const [restoreSignal, setRestoreSignal] = useState(0);
-  const showRestoreDefaults = location.pathname === "/settings/general";
+  const showRestoreDefaults =
+    location.pathname === "/settings/general" || location.pathname === "/settings/preferences";
   const handleRestored = () => setRestoreSignal((value) => value + 1);
 
   useEffect(() => {

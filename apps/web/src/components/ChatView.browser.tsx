@@ -4702,7 +4702,7 @@ describe("ChatView timeline estimator parity (full app)", () => {
     }
   });
 
-  it("picks a local project from the native file manager", async () => {
+  it("opens the native file manager directly from the sidebar add button", async () => {
     const pickFolder = vi.fn().mockResolvedValue("/Users/julius/Projects/finder-picked");
 
     const mounted = await mountChatView({
@@ -4711,15 +4711,17 @@ describe("ChatView timeline estimator parity (full app)", () => {
         targetMessageId: "msg-user-command-palette-add-project-file-manager" as MessageId,
         targetText: "command palette add project file manager",
       }),
+      configureFixture: (nextFixture) => {
+        nextFixture.serverConfig = {
+          ...nextFixture.serverConfig,
+          settings: {
+            ...nextFixture.serverConfig.settings,
+            addProjectBaseDirectory: "~/Applications",
+          },
+        };
+      },
       resolveRpc: (body) => {
         if (body._tag === WS_METHODS.filesystemBrowse) {
-          if (body.partialPath === "~/Applications/") {
-            return {
-              parentPath: "~/Applications/",
-              entries: [{ name: "Utilities", fullPath: "~/Applications/Utilities" }],
-            };
-          }
-
           return {
             parentPath: "~/",
             entries: [{ name: "Applications", fullPath: "~/Applications" }],
@@ -4745,23 +4747,14 @@ describe("ChatView timeline estimator parity (full app)", () => {
 
       await page.getByTestId("sidebar-add-project-trigger").click();
 
-      const palette = page.getByTestId("command-palette");
-      await expect.element(palette).toBeInTheDocument();
-      const browseInput = palette.getByPlaceholder(ADD_PROJECT_SUBMENU_PLACEHOLDER);
-      await browseInput.fill("~/Applications/access");
-
-      const fileManagerLabel = isMacPlatform(navigator.platform)
-        ? "Open in Finder"
-        : navigator.platform.toLowerCase().startsWith("win")
-          ? "Open in Explorer"
-          : "Open in Files";
-      await palette.getByRole("button", { name: fileManagerLabel }).click();
-
       await vi.waitFor(
         () => {
-          expect(pickFolder).toHaveBeenCalledWith({ initialPath: "~/Applications" });
+          expect(pickFolder).toHaveBeenCalledWith({ initialPath: "~/Applications/" });
         },
         { timeout: 8_000, interval: 16 },
+      );
+      expect(wsRequests.some((request) => request._tag === WS_METHODS.filesystemBrowse)).toBe(
+        false,
       );
 
       await vi.waitFor(

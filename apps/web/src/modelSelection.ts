@@ -1,11 +1,14 @@
 import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   type ModelSelection,
+  type ProviderOptionSelection,
   type ProviderKind,
   type ServerProvider,
 } from "@t3tools/contracts";
 import {
+  buildProviderOptionSelectionsFromDescriptors,
   createModelSelection,
+  getProviderOptionDescriptors,
   normalizeModelSlug,
   resolveSelectableModel,
 } from "@t3tools/shared/model";
@@ -13,6 +16,7 @@ import { getComposerProviderState } from "./components/chat/composerProviderStat
 import { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   getDefaultServerModel,
+  getProviderModelCapabilities,
   getProviderModels,
   resolveSelectableProvider,
 } from "./providerModels";
@@ -185,4 +189,42 @@ export function resolveAppModelSelectionState(
   });
 
   return createModelSelection(provider, model, modelOptionsForDispatch);
+}
+
+function normalizeDefaultThreadModelOptions(input: {
+  provider: ProviderKind;
+  model: string;
+  providers: ReadonlyArray<ServerProvider>;
+  options: ReadonlyArray<ProviderOptionSelection> | null | undefined;
+}): ReadonlyArray<ProviderOptionSelection> | undefined {
+  const models = getProviderModels(input.providers, input.provider);
+  const caps = getProviderModelCapabilities(models, input.model, input.provider);
+  const descriptors = getProviderOptionDescriptors({
+    caps,
+    selections: input.options,
+  });
+  return buildProviderOptionSelectionsFromDescriptors(descriptors);
+}
+
+export function resolveDefaultThreadModelPreference(
+  settings: UnifiedSettings,
+  providers: ReadonlyArray<ServerProvider>,
+): ModelSelection {
+  const preference = settings.defaultThreadModelPreference;
+  const provider = resolveSelectableProvider(providers, preference.provider);
+  const useSavedModel = provider === preference.provider && preference.model !== null;
+  const model = useSavedModel
+    ? resolveAppModelSelection(provider, settings, providers, preference.model)
+    : getDefaultServerModel(providers, provider);
+  const options =
+    provider === preference.provider
+      ? normalizeDefaultThreadModelOptions({
+          provider,
+          model,
+          providers,
+          options: preference.options,
+        })
+      : undefined;
+
+  return createModelSelection(provider, model, options);
 }
